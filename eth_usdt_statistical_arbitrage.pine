@@ -1,0 +1,199 @@
+//@version=5
+strategy("ETH/USDT Statistical Arbitrage", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.1)
+
+// ============================================================================
+// INPUT PARAMETERS
+// ============================================================================
+
+// Z-Score Parameters
+zscore_length = input.int(20, "Z-Score Length", minval=1)
+zscore_threshold = input.float(2.0, "Z-Score Entry Threshold", minval=0.1, step=0.1)
+zscore_exit = input.float(0.5, "Z-Score Exit Threshold", minval=0.1, step=0.1)
+
+// Bollinger Bands Parameters
+bb_length = input.int(20, "Bollinger Bands Length", minval=1)
+bb_mult = input.float(2.0, "Bollinger Bands Multiplier", minval=0.1, step=0.1)
+
+// RSI Parameters
+rsi_length = input.int(14, "RSI Length", minval=1)
+rsi_overbought = input.int(70, "RSI Overbought", minval=50, maxval=100)
+rsi_oversold = input.int(30, "RSI Oversold", minval=0, maxval=50)
+
+// Mean Reversion Parameters
+lookback = input.int(50, "Mean Reversion Lookback", minval=10)
+dev_threshold = input.float(1.5, "Deviation Threshold (Std Dev)", minval=0.5, step=0.1)
+
+// Risk Management
+stop_loss_pct = input.float(3.0, "Stop Loss (%)", minval=0.1, step=0.1) / 100
+take_profit_pct = input.float(5.0, "Take Profit (%)", minval=0.1, step=0.1) / 100
+
+// Time Filter
+use_time_filter = input.bool(false, "Use Time Filter")
+start_hour = input.int(0, "Start Hour", minval=0, maxval=23)
+end_hour = input.int(23, "End Hour", minval=0, maxval=23)
+
+// ============================================================================
+// STATISTICAL CALCULATIONS
+// ============================================================================
+
+// Calculate Z-Score
+price = close
+mean = ta.sma(price, zscore_length)
+std_dev = ta.stdev(price, zscore_length)
+z_score = (price - mean) / std_dev
+
+// Bollinger Bands
+bb_basis = ta.sma(close, bb_length)
+bb_dev = bb_mult * ta.stdev(close, bb_length)
+bb_upper = bb_basis + bb_dev
+bb_lower = bb_basis - bb_dev
+
+// RSI
+rsi = ta.rsi(close, rsi_length)
+
+// Mean Reversion Metrics
+long_mean = ta.sma(close, lookback)
+long_std = ta.stdev(close, lookback)
+upper_band = long_mean + (dev_threshold * long_std)
+lower_band = long_mean - (dev_threshold * long_std)
+
+// Price deviation from mean (in standard deviations)
+deviation = (close - long_mean) / long_std
+
+// ============================================================================
+// SIGNAL GENERATION
+// ============================================================================
+
+// Time Filter
+in_time_window = not use_time_filter or (hour >= start_hour and hour <= end_hour)
+
+// Long Signal (Oversold conditions - Mean Reversion)
+long_signal = z_score < -zscore_threshold and
+              close < bb_lower and
+              rsi < rsi_oversold and
+              deviation < -dev_threshold and
+              in_time_window
+
+// Short Signal (Overbought conditions - Mean Reversion)
+short_signal = z_score > zscore_threshold and
+               close > bb_upper and
+               rsi > rsi_overbought and
+               deviation > dev_threshold and
+               in_time_window
+
+// Exit Signals (Mean Reversion back to normal)
+long_exit = z_score > -zscore_exit or rsi > 50
+short_exit = z_score < zscore_exit or rsi < 50
+
+// ============================================================================
+// STRATEGY EXECUTION
+// ============================================================================
+
+// Entry Conditions
+if long_signal and strategy.position_size == 0
+    strategy.entry("Long", strategy.long)
+    label.new(bar_index, low, "BUY\nZ: " + str.tostring(z_score, "#.##"),
+              color=color.new(color.green, 0), textcolor=color.white,
+              style=label.style_label_up, size=size.small)
+
+if short_signal and strategy.position_size == 0
+    strategy.entry("Short", strategy.short)
+    label.new(bar_index, high, "SELL\nZ: " + str.tostring(z_score, "#.##"),
+              color=color.new(color.red, 0), textcolor=color.white,
+              style=label.style_label_down, size=size.small)
+
+// Exit Conditions
+if long_exit and strategy.position_size > 0
+    strategy.close("Long", comment="Mean Reversion Exit")
+
+if short_exit and strategy.position_size < 0
+    strategy.close("Short", comment="Mean Reversion Exit")
+
+// Stop Loss and Take Profit
+if strategy.position_size > 0
+    strategy.exit("Long SL/TP", "Long",
+                  stop=strategy.position_avg_price * (1 - stop_loss_pct),
+                  limit=strategy.position_avg_price * (1 + take_profit_pct))
+
+if strategy.position_size < 0
+    strategy.exit("Short SL/TP", "Short",
+                  stop=strategy.position_avg_price * (1 + stop_loss_pct),
+                  limit=strategy.position_avg_price * (1 - take_profit_pct))
+
+// ============================================================================
+// PLOTTING
+// ============================================================================
+
+// Plot Z-Score in separate pane
+hline(0, "Zero Line", color=color.gray, linestyle=hline.style_dashed)
+hline(zscore_threshold, "Upper Threshold", color=color.red, linestyle=hline.style_dotted)
+hline(-zscore_threshold, "Lower Threshold", color=color.green, linestyle=hline.style_dotted)
+plot(z_score, "Z-Score", color=color.new(color.blue, 0), linewidth=2)
+
+// Color background based on z-score
+bgcolor(z_score > zscore_threshold ? color.new(color.red, 90) :
+        z_score < -zscore_threshold ? color.new(color.green, 90) : na)
+
+// Plot Bollinger Bands on main chart
+plot(bb_upper, "BB Upper", color=color.new(color.red, 50))
+plot(bb_basis, "BB Basis", color=color.new(color.gray, 50))
+plot(bb_lower, "BB Lower", color=color.new(color.green, 50))
+
+// Plot Mean Reversion Bands
+plot(upper_band, "Upper Band", color=color.new(color.orange, 70), linewidth=1)
+plot(long_mean, "Mean", color=color.new(color.yellow, 50), linewidth=2)
+plot(lower_band, "Lower Band", color=color.new(color.aqua, 70), linewidth=1)
+
+// ============================================================================
+// DASHBOARD - STATISTICAL METRICS
+// ============================================================================
+
+var table dashboard = table.new(position.top_right, 2, 8, border_width=1)
+
+if barstate.islast
+    // Header
+    table.cell(dashboard, 0, 0, "Metric", bgcolor=color.new(color.gray, 50), text_color=color.white)
+    table.cell(dashboard, 1, 0, "Value", bgcolor=color.new(color.gray, 50), text_color=color.white)
+
+    // Z-Score
+    z_color = z_score > zscore_threshold ? color.red : z_score < -zscore_threshold ? color.green : color.gray
+    table.cell(dashboard, 0, 1, "Z-Score", bgcolor=color.new(color.gray, 80))
+    table.cell(dashboard, 1, 1, str.tostring(z_score, "#.##"), bgcolor=color.new(z_color, 70))
+
+    // RSI
+    rsi_color = rsi > rsi_overbought ? color.red : rsi < rsi_oversold ? color.green : color.gray
+    table.cell(dashboard, 0, 2, "RSI", bgcolor=color.new(color.gray, 80))
+    table.cell(dashboard, 1, 2, str.tostring(rsi, "#.##"), bgcolor=color.new(rsi_color, 70))
+
+    // Deviation
+    dev_color = deviation > dev_threshold ? color.red : deviation < -dev_threshold ? color.green : color.gray
+    table.cell(dashboard, 0, 3, "Deviation (σ)", bgcolor=color.new(color.gray, 80))
+    table.cell(dashboard, 1, 3, str.tostring(deviation, "#.##"), bgcolor=color.new(dev_color, 70))
+
+    // Current Price vs Mean
+    table.cell(dashboard, 0, 4, "Price", bgcolor=color.new(color.gray, 80))
+    table.cell(dashboard, 1, 4, str.tostring(close, "#.##"), bgcolor=color.new(color.gray, 80))
+
+    table.cell(dashboard, 0, 5, "Mean", bgcolor=color.new(color.gray, 80))
+    table.cell(dashboard, 1, 5, str.tostring(long_mean, "#.##"), bgcolor=color.new(color.gray, 80))
+
+    // Signal Status
+    signal_text = long_signal ? "LONG" : short_signal ? "SHORT" : "NEUTRAL"
+    signal_color = long_signal ? color.green : short_signal ? color.red : color.gray
+    table.cell(dashboard, 0, 6, "Signal", bgcolor=color.new(color.gray, 80))
+    table.cell(dashboard, 1, 6, signal_text, bgcolor=color.new(signal_color, 50), text_color=color.white)
+
+    // Position
+    pos_text = strategy.position_size > 0 ? "LONG" : strategy.position_size < 0 ? "SHORT" : "FLAT"
+    pos_color = strategy.position_size > 0 ? color.green : strategy.position_size < 0 ? color.red : color.gray
+    table.cell(dashboard, 0, 7, "Position", bgcolor=color.new(color.gray, 80))
+    table.cell(dashboard, 1, 7, pos_text, bgcolor=color.new(pos_color, 50), text_color=color.white)
+
+// ============================================================================
+// ALERTS
+// ============================================================================
+
+alertcondition(long_signal, title="Long Entry Signal", message="ETH/USDT: Statistical Arbitrage LONG signal - Z-Score: {{plot_0}}")
+alertcondition(short_signal, title="Short Entry Signal", message="ETH/USDT: Statistical Arbitrage SHORT signal - Z-Score: {{plot_0}}")
+alertcondition(long_exit, title="Long Exit Signal", message="ETH/USDT: Exit LONG position - Mean reversion detected")
+alertcondition(short_exit, title="Short Exit Signal", message="ETH/USDT: Exit SHORT position - Mean reversion detected")
